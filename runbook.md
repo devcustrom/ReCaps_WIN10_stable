@@ -46,9 +46,10 @@ msbuild recaps.2010.vcxproj ^
 CI фиксирует `PlatformToolset=v145` (VS 2026, текущий образ `windows-latest`).
 Для VS2022 замените его на `v143`; учтите, что в некоторых образах ARM64-компонент
 v143 может отсутствовать — тогда используйте toolset, установленный в образе.
-При пуше тега вида `v*` создаётся GitHub Release с архивами
-`recaps-x64.zip`, `recaps-Win32.zip` и `recaps-ARM64.zip`
-(внутри — `recaps.exe`, `help`, `flags`).
+При пуше тега вида `v*` создаётся GitHub Release с готовыми бинарниками
+`recaps-x64.exe`, `recaps-Win32.exe`, `recaps-ARM64.exe` и portable-архивами
+`recaps-x64.zip`, `recaps-Win32.zip`, `recaps-ARM64.zip`
+(в архивах — `recaps.exe`, `help`, `flags`).
 
 ## Типичные ошибки
 

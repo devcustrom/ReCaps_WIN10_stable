@@ -44,12 +44,15 @@ jobs:
           Copy-Item -Recurse -Force flags -Destination $package
           Copy-Item -Path readme.txt, LICENSE -Destination $package
           Compress-Archive -Path "$package/*" -DestinationPath "recaps-${{ matrix.platform }}.zip" -Force
+          Copy-Item "${{ matrix.platform }}\Release\recaps.exe" -Destination "recaps-${{ matrix.platform }}.exe"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: recaps-${{ matrix.platform }}
-          path: recaps-${{ matrix.platform }}.zip
+          path: |
+            recaps-${{ matrix.platform }}.zip
+            recaps-${{ matrix.platform }}.exe
           if-no-files-found: error
 
   release:
@@ -69,5 +72,7 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
-          files: artifacts/**/*.zip
+          files: |
+            artifacts/**/*.zip
+            artifacts/**/*.exe
           generate_release_notes: true
