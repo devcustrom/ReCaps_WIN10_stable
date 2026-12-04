@@ -693,42 +693,237 @@ void SaveConfiguration(const std::map<HKL, KeyboardLayoutInfo>& info)
 }
 
 
-bool RegCheckAndSetRunAtLogon(bool bToggleState)
+static const TCHAR* kRunKeyPath =
+		_T("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+static const TCHAR* kStartupApprovedKeyPath =
+		_T("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+static const TCHAR* kAppKeyPath = _T("Software\\Recaps");
+static const TCHAR* kRunValueName = _T("Recaps");
+static const TCHAR* kRunAtLogonValueName = _T("RunAtLogon");
+
+
+static std::basic_string<TCHAR> GetModulePath()
 {
-	HKEY hRootKey = 0;
-	LONG result = RegOpenKey(HKEY_CURRENT_USER,
-		_T("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), &hRootKey);
-	if (result != ERROR_SUCCESS)
+	std::vector<TCHAR> buffer(MAX_PATH);
+
+	for (;;) {
+		DWORD length = GetModuleFileName(g_hInstance, &buffer[0],
+				static_cast<DWORD>(buffer.size()));
+		if (0 == length)
+			return std::basic_string<TCHAR>();
+		if (length < buffer.size())
+			return std::basic_string<TCHAR>(&buffer[0], length);
+
+		buffer.resize(buffer.size() * 2);
+	}
+}
+
+
+static std::basic_string<TCHAR> QuotePath(
+		const std::basic_string<TCHAR>& path)
+{
+	if (!path.empty() && _T('"') == path[0])
+		return path;
+
+	std::basic_string<TCHAR> result;
+	result.reserve(path.size() + 2);
+	result += _T('"');
+	result += path;
+	result += _T('"');
+	return result;
+}
+
+
+static std::basic_string<TCHAR> UnquotePath(
+		const std::basic_string<TCHAR>& value)
+{
+	const TCHAR* const whitespace = _T(" \t\"");
+	size_t first = value.find_first_not_of(whitespace);
+	if (std::basic_string<TCHAR>::npos == first)
+		return std::basic_string<TCHAR>();
+
+	size_t last = value.find_last_not_of(whitespace);
+	return value.substr(first, last - first + 1);
+}
+
+
+static bool ReadRunValue(std::basic_string<TCHAR>& value)
+{
+	HKEY hKey = NULL;
+	if (ERROR_SUCCESS != RegOpenKeyEx(HKEY_CURRENT_USER, kRunKeyPath, 0,
+			KEY_QUERY_VALUE, &hKey))
 		return false;
 
-	bool bIsSet = false;
-	do {
-		TCHAR szRegPath[MAX_PATH] = { 0 };
-		DWORD dwType = REG_SZ;
-		DWORD dwSize = _countof(szRegPath);
-		result = RegQueryValueEx(hRootKey,
-						_T("Recaps"), 0, &dwType, (BYTE*)szRegPath, &dwSize);
-		if (result != ERROR_SUCCESS && !bToggleState)
-			break;
+	TCHAR buffer[4096] = { 0 };
+	DWORD size = sizeof(buffer);
+	DWORD type = 0;
+	LONG result = RegQueryValueEx(hKey, kRunValueName, NULL, &type,
+			reinterpret_cast<BYTE*>(buffer), &size);
+	RegCloseKey(hKey);
 
-		TCHAR szModulePath[MAX_PATH] = { 0 };
-		GetModuleFileName(g_hInstance, szModulePath, _countof(szModulePath));
+	if (ERROR_SUCCESS != result || REG_SZ != type)
+		return false;
 
-		bIsSet = 0 == _tcsnicmp(szModulePath, szRegPath, MAX_PATH);
+	buffer[_countof(buffer) - 1] = _T('\0');
+	value = buffer;
+	return true;
+}
 
-		if (!bToggleState)
-			break;
 
-		if (!bIsSet)
-			RegSetValueEx(hRootKey, _T("Recaps"), 0, REG_SZ, (const BYTE*)szModulePath,
-				DWORD((1 + _tcslen(szModulePath)) * sizeof(TCHAR)));
-		else
-			RegDeleteValue(hRootKey, _T("Recaps"));
+static bool IsStartupApprovedDisabled()
+{
+	HKEY hKey = NULL;
+	if (ERROR_SUCCESS != RegOpenKeyEx(HKEY_CURRENT_USER,
+			kStartupApprovedKeyPath, 0, KEY_QUERY_VALUE, &hKey))
+		return false;
 
-	} while (false);
+	BYTE data[64] = { 0 };
+	DWORD size = sizeof(data);
+	DWORD type = 0;
+	LONG result = RegQueryValueEx(hKey, kRunValueName, NULL, &type,
+			data, &size);
+	RegCloseKey(hKey);
 
-	RegCloseKey(hRootKey);
-	return bIsSet;
+	return ERROR_SUCCESS == result && REG_BINARY == type
+			&& size >= 1 && 0x03 == data[0];
+}
+
+
+static void ClearStartupApproved()
+{
+	HKEY hKey = NULL;
+	if (ERROR_SUCCESS == RegOpenKeyEx(HKEY_CURRENT_USER,
+			kStartupApprovedKeyPath, 0, KEY_SET_VALUE, &hKey)) {
+		RegDeleteValue(hKey, kRunValueName);
+		RegCloseKey(hKey);
+	}
+}
+
+
+static bool WriteRunValue()
+{
+	std::basic_string<TCHAR> path = GetModulePath();
+	if (path.empty())
+		return false;
+
+	std::basic_string<TCHAR> command = QuotePath(path);
+
+	HKEY hKey = NULL;
+	LONG result = RegCreateKeyEx(HKEY_CURRENT_USER, kRunKeyPath, 0, NULL, 0,
+			KEY_SET_VALUE, NULL, &hKey, NULL);
+	if (ERROR_SUCCESS != result)
+		return false;
+
+	result = RegSetValueEx(hKey, kRunValueName, 0, REG_SZ,
+			reinterpret_cast<const BYTE*>(command.c_str()),
+			static_cast<DWORD>((command.size() + 1) * sizeof(TCHAR)));
+	RegCloseKey(hKey);
+
+	if (ERROR_SUCCESS != result)
+		return false;
+
+	// Windows stores "disabled" in StartupApproved; removing the value
+	// resets the app to the default enabled state.
+	ClearStartupApproved();
+	return true;
+}
+
+
+static bool DeleteRunValue()
+{
+	HKEY hKey = NULL;
+	LONG result = RegOpenKeyEx(HKEY_CURRENT_USER, kRunKeyPath, 0,
+			KEY_SET_VALUE, &hKey);
+	if (ERROR_SUCCESS == result) {
+		result = RegDeleteValue(hKey, kRunValueName);
+		RegCloseKey(hKey);
+	}
+
+	ClearStartupApproved();
+	return ERROR_SUCCESS == result || ERROR_FILE_NOT_FOUND == result;
+}
+
+
+static bool ReadRunAtLogonPreference(DWORD* value)
+{
+	HKEY hKey = NULL;
+	if (ERROR_SUCCESS != RegOpenKeyEx(HKEY_CURRENT_USER, kAppKeyPath, 0,
+			KEY_QUERY_VALUE, &hKey))
+		return false;
+
+	DWORD size = sizeof(*value);
+	DWORD type = 0;
+	LONG result = RegQueryValueEx(hKey, kRunAtLogonValueName, NULL, &type,
+			reinterpret_cast<BYTE*>(value), &size);
+	RegCloseKey(hKey);
+
+	return ERROR_SUCCESS == result && REG_DWORD == type
+			&& sizeof(*value) == size;
+}
+
+
+static void WriteRunAtLogonPreference(bool enabled)
+{
+	HKEY hKey = NULL;
+	if (ERROR_SUCCESS != RegCreateKeyEx(HKEY_CURRENT_USER, kAppKeyPath, 0,
+			NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL))
+		return;
+
+	DWORD value = enabled ? 1 : 0;
+	RegSetValueEx(hKey, kRunAtLogonValueName, 0, REG_DWORD,
+			reinterpret_cast<const BYTE*>(&value), sizeof(value));
+	RegCloseKey(hKey);
+}
+
+
+bool RegCheckAndSetRunAtLogon(bool bToggleState)
+{
+	std::basic_string<TCHAR> modulePath = GetModulePath();
+	std::basic_string<TCHAR> runValue;
+	bool pathMatches = ReadRunValue(runValue)
+			&& 0 == _tcsicmp(UnquotePath(runValue).c_str(),
+					modulePath.c_str());
+	bool bIsSet = pathMatches && !IsStartupApprovedDisabled();
+
+	if (!bToggleState)
+		return bIsSet;
+
+	if (bIsSet) {
+		DeleteRunValue();
+		WriteRunAtLogonPreference(false);
+		return false;
+	}
+
+	bool bEnabled = WriteRunValue();
+	WriteRunAtLogonPreference(bEnabled);
+	return bEnabled;
+}
+
+
+// Called once after the application starts. If autostart was enabled earlier
+// but the Run value disappeared (moved exe, cleanup, security software) it is
+// restored for the current path. A disabled entry in Task Manager is respected.
+void SyncRunAtLogon()
+{
+	DWORD preference = 0;
+	if (!ReadRunAtLogonPreference(&preference))
+		return;
+
+	if (0 == preference) {
+		DeleteRunValue();
+		return;
+	}
+
+	if (IsStartupApprovedDisabled())
+		return;
+
+	std::basic_string<TCHAR> modulePath = GetModulePath();
+	std::basic_string<TCHAR> runValue;
+	bool matches = ReadRunValue(runValue)
+			&& 0 == _tcsicmp(UnquotePath(runValue).c_str(),
+					modulePath.c_str());
+	if (!matches)
+		WriteRunValue();
 }
 
 

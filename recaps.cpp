@@ -198,6 +198,7 @@ int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 	GetKeyboardLayouts(g_keyboardInfo);
 	LoadConfiguration(g_keyboardInfo);
+	SyncRunAtLogon();
 	AddTrayIcon(g_hwndMessageWindow, 0, APPWM_TRAYICON, g_hIcon, TITLE);
 
 	SetupRegChangeNotify(false);
